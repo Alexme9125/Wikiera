@@ -1,13 +1,13 @@
 modLoader="javafml"
 loaderVersion="[47,)"
 license="LGPL-3.0-only"
-issueTrackerURL="https://github.com/spectrum527/Wikiera/issues"
+issueTrackerURL="https://github.com/Alexme9125/Wikiera/issues"
 
 [[mods]]
 modId="wikiera"
 version="${version}"
 displayName="Wikiera (百科纪元)"
-displayURL="https://github.com/spectrum527/Wikiera"
+displayURL="https://github.com/Alexme9125/Wikiera"
 authors="Alex9125"
 logoFile="logo.png"
 logoBlur=false
