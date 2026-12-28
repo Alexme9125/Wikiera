@@ -6,7 +6,7 @@
 
 > `main` tracks 4.x, and `Legacy` retains 3.9.9.
 
-Wikiera (`wikiera`) is the in-game interactive encyclopedia and engineering handbook mod for the Era tech mod ecosystem (version `4.1.0`). External mods and resource packs can also integrate documentation through its JSON directory format or optional Java SPI.
+Wikiera (`wikiera`) is the in-game interactive encyclopedia and engineering handbook mod for the Era tech mod ecosystem (version `4.2.0`). External mods and resource packs can also integrate documentation through its JSON directory format or optional Java SPI.
 
 ## Gallery
 
