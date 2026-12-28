@@ -201,9 +201,12 @@ public final class WikiBlockRenderer {
                 // Pack-defined content can disappear while its introductory article stays open.
                 Optional<WikiAnchor> target = link.anchor(host.defaultNamespace())
                         .filter(a -> host.repository().getEntry(a).isPresent());
-                for (String label : canvas.wrapText(link.label(), maxWidth)) {
+                List<String> lines = canvas.wrapText(link.label(), maxWidth);
+                for (int line = 0; line < lines.size(); line++) {
+                    String label = lines.get(line);
                     int lw = canvas.fontWidth(label);
-                    if (curX > x && curX + lw > rightLimit) {
+                    // Wrapping strips boundary spaces, so later fragments must start a new line.
+                    if (line > 0 || (curX > x && curX + lw > rightLimit)) {
                         curX = x;
                         curY += lineH;
                     }
