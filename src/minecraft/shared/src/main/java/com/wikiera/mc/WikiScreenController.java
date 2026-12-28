@@ -88,6 +88,7 @@ public final class WikiScreenController {
     private int dropdownH;
 
     // Navigation & view state
+    private WikiRepository displayedRepository;
     private String activeBookId = "";
     private WikiAnchor activeAnchor;
     private String pendingScrollToSection;
@@ -292,6 +293,15 @@ public final class WikiScreenController {
         pendingTooltipItemExtra = null;
 
         WikiRepository repo = runtime.repository();
+        if (repo != displayedRepository) {
+            displayedRepository = repo;
+            if (!searchQuery.isBlank()) updateSearchResults();
+            if (activeAnchor != null && repo.getEntry(activeAnchor).isEmpty()) {
+                // A remote process pack was removed while one of its recipes was on screen.
+                activeAnchor = null;
+                repo.getBook(activeBookId).ifPresent(this::openBook);
+            }
+        }
         if (activeAnchor == null && !repo.getBooks().isEmpty()) {
             resolveInitialNavigation();
         }

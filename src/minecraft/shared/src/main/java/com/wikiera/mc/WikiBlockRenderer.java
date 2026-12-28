@@ -5,12 +5,14 @@ import com.wikiera.core.model.WikiAnchor;
 import com.wikiera.core.model.WikiBlock;
 import com.wikiera.core.model.WikiItemStack;
 import com.wikiera.core.model.WikiMachineRecipe;
+import com.wikiera.core.text.MachineRecipeLayout;
 import com.wikiera.core.text.RichTextParser;
 import com.wikiera.core.text.RichTextSegment;
 import com.wikiera.core.text.TableLayout;
 import com.wikiera.core.text.TextStyle;
 
 import net.minecraft.ChatFormatting;
+import net.minecraft.locale.Language;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.world.item.ItemStack;
@@ -19,6 +21,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Renders all 11 {@link WikiBlock} types onto a {@link WikiCanvas}, returning the vertical height
@@ -194,36 +198,37 @@ public final class WikiBlockRenderer {
                     idx = end;
                 }
             } else if (seg instanceof RichTextSegment.Link link) {
-                String label = link.label();
-                int lw = canvas.fontWidth(label);
-                if (curX > x && curX + lw > rightLimit) {
-                    curX = x;
-                    curY += lineH;
-                }
-                boolean hovered =
-                        host.isMouseInContentViewport()
-                                && isInside(host.mouseX(), host.mouseY(), curX, curY, lw, lineH);
-                int linkColor = hovered ? WikiTheme.LINK_HOVER : WikiTheme.LINK_COLOR;
-                canvas.text(
-                        Component.literal(label).withStyle(ChatFormatting.UNDERLINE),
-                        curX,
-                        curY + 1,
-                        linkColor,
-                        false);
-                Optional<WikiAnchor> target = link.anchor(host.defaultNamespace());
-                if (target.isPresent()) {
-                    WikiAnchor anchor = target.get();
-                    host.registerClick(curX, curY, lw, lineH, () -> host.navigateToAnchor(anchor));
-                    if (hovered) {
-                        host.setTooltip(
-                                List.of(
-                                        Component.translatable("gui.wikiera.entry.click_to_view")
-                                                .withStyle(ChatFormatting.AQUA),
-                                        Component.literal(anchor.toAnchorString())
-                                                .withStyle(ChatFormatting.GRAY)));
+                // Pack-defined content can disappear while its introductory article stays open.
+                Optional<WikiAnchor> target = link.anchor(host.defaultNamespace())
+                        .filter(a -> host.repository().getEntry(a).isPresent());
+                List<String> lines = canvas.wrapText(link.label(), maxWidth);
+                for (int line = 0; line < lines.size(); line++) {
+                    String label = lines.get(line);
+                    int lw = canvas.fontWidth(label);
+                    // Wrapping strips boundary spaces, so later fragments must start a new line.
+                    if (line > 0 || (curX > x && curX + lw > rightLimit)) {
+                        curX = x;
+                        curY += lineH;
                     }
+                    if (target.isEmpty()) {
+                        canvas.text(label, curX, curY + 1, defaultColor, false);
+                    } else {
+                        WikiAnchor anchor = target.get();
+                        boolean hovered = host.isMouseInContentViewport()
+                                && isInside(host.mouseX(), host.mouseY(), curX, curY, lw, lineH);
+                        canvas.text(Component.literal(label).withStyle(ChatFormatting.UNDERLINE),
+                                curX, curY + 1, hovered ? WikiTheme.LINK_HOVER : WikiTheme.LINK_COLOR, false);
+                        host.registerClick(curX, curY, lw, lineH, () -> host.navigateToAnchor(anchor));
+                        if (hovered) {
+                            host.setTooltip(List.of(
+                                    Component.translatable("gui.wikiera.entry.click_to_view")
+                                            .withStyle(ChatFormatting.AQUA),
+                                    Component.literal(anchor.toAnchorString())
+                                            .withStyle(ChatFormatting.GRAY)));
+                        }
+                    }
+                    curX += lw;
                 }
-                curX += lw;
             } else if (seg instanceof RichTextSegment.Keybind keybind) {
                 String keyLabel = keyLabel(keybind.keyName());
                 int kw = canvas.fontWidth(keyLabel) + 8;
@@ -594,9 +599,9 @@ public final class WikiBlockRenderer {
                                                 : "gui.wikiera.recipe.mode.crafting")
                                 .getString();
         WikiClientRuntime.RecipeCardEntry active = recipes.isEmpty() ? null : recipes.get(state.pageIndex);
-        List<String> footer = active == null || active.isVanilla()
-                ? List.of() : recipeFooter(canvas, active.machine(), cardW - 16);
-        int bodyH = Math.max(74, footerHeight(canvas, footer));
+        MachineCard card = active == null || active.isVanilla()
+                ? null : measureMachineCard(canvas, active.machine(), cardW - 16);
+        int bodyH = card == null ? 74 : Math.max(74, card.height(canvas));
         int headerH = renderRecipeHeader(canvas, title, x, y, cardW, 6, 104, bodyH);
         int totalH = headerH + bodyH;
 
@@ -681,7 +686,7 @@ public final class WikiBlockRenderer {
         if (active.isVanilla()) {
             renderVanillaRecipeBody(canvas, host, active.vanilla(), x + 10, bodyY);
         } else {
-            renderMachineRecipeInner(canvas, host, active.machine(), footer, x + 8, bodyY, cardW - 16);
+            renderMachineRecipeInner(canvas, host, active.machine(), card, x + 8, bodyY);
         }
         return totalH + 8;
     }
@@ -775,8 +780,8 @@ public final class WikiBlockRenderer {
                         : (!machineStack.isEmpty()
                                 ? machineStack.getHoverName().getString()
                                 : Component.translatable("gui.wikiera.recipe.machine").getString());
-        List<String> footer = recipeFooter(canvas, recipe, cardW - 16);
-        int bodyH = Math.max(68, footerHeight(canvas, footer));
+        MachineCard card = measureMachineCard(canvas, recipe, cardW - 16);
+        int bodyH = Math.max(68, card.height(canvas));
         int headerH =
                 renderRecipeHeader(
                         canvas, name, x, y, cardW, machineStack.isEmpty() ? 6 : 24, 8, bodyH);
@@ -797,92 +802,99 @@ public final class WikiBlockRenderer {
                                         .withStyle(ChatFormatting.AQUA)));
             }
         }
-        renderMachineRecipeInner(canvas, host, recipe, footer, x + 8, y + headerH + 6, cardW - 16);
+        renderMachineRecipeInner(canvas, host, recipe, card, x + 8, y + headerH + 6);
         return totalH + 8;
     }
 
-    private static void renderMachineRecipeInner(
-            WikiCanvas canvas,
-            Host host,
-            WikiMachineRecipe recipe,
-            List<String> footer,
-            int x,
-            int y,
-            int innerW) {
+    private record MachineCard(
+            MachineRecipeLayout inputs, MachineRecipeLayout outputs, List<String> footer) {
+        int flowHeight() {
+            return Math.max(26, Math.max(inputs.height(), outputs.height()));
+        }
+
+        int height(WikiCanvas font) {
+            return 26 + flowHeight() + footer.size() * (font.lineHeight() + 2);
+        }
+    }
+
+    private static final Pattern FLUID_ID = Pattern.compile("[a-z0-9_.-]+:[a-z0-9_./-]+");
+
+    // The recipe SPI accepts both human-readable strings and namespaced fluid identifiers.
+    private static String fluidLabel(String raw) {
+        return FLUID_ID.matcher(raw).replaceAll(match -> {
+            String id = match.group();
+            String key = id.replace(':', '.');
+            for (String prefix : List.of("fluid.", "fluid_type.", "block.")) {
+                if (Language.getInstance().has(prefix + key)) {
+                    return Matcher.quoteReplacement(Component.translatable(prefix + key).getString());
+                }
+            }
+            return Matcher.quoteReplacement(id);
+        });
+    }
+
+    private static MachineCard measureMachineCard(
+            WikiCanvas font, WikiMachineRecipe recipe, int width) {
+        int side = (width - WikiTheme.PROG_W - 12) / 2;
+        return new MachineCard(
+                MachineRecipeLayout.measure(font, side, recipe.inputs().size(), false,
+                        fluidLabel(recipe.fluidInput())),
+                MachineRecipeLayout.measure(font, side, recipe.outputs().size(), true,
+                        fluidLabel(recipe.fluidOutput())),
+                recipeFooter(font, recipe, width));
+    }
+
+    private static void renderMaterials(
+            WikiCanvas canvas, Host host, MachineRecipeLayout layout, List<WikiItemStack> parts,
+            boolean output, int x, int y) {
         WikiPlatformHost platform = WikiPlatformHost.Holder.get();
-        int curX = x;
-        int slotY = y + 6;
-
-        // Inputs
-        for (int i = 0; i < recipe.inputs().size() && i < 4; i++) {
-            WikiItemStack wis = recipe.inputs().get(i);
-            ItemStack st =
-                    platform != null
-                            ? platform.resolveItem(wis.item(), wis.count())
-                            : ItemStack.EMPTY;
-            renderInteractiveSlot(canvas, host, st, curX, slotY, false, wis.target());
-            curX += 20;
+        boolean large = output && parts.size() == 1;
+        int pitch = MachineRecipeLayout.PITCH;
+        for (int i = 0; i < parts.size(); i++) {
+            WikiItemStack part = parts.get(i);
+            ItemStack stack = platform == null ? ItemStack.EMPTY
+                    : platform.resolveItem(part.item(), part.count());
+            int row = i / layout.columns();
+            int count = Math.min(layout.columns(), parts.size() - row * layout.columns());
+            int span = large ? 26 : count * pitch - 2;
+            int sx = x + (layout.width() - span) / 2 + (i % layout.columns()) * pitch;
+            int sy = y + row * pitch;
+            renderInteractiveSlot(canvas, host, stack, sx, sy, large, part.target(), part.label());
         }
-        if (!recipe.fluidInput().isEmpty()) {
-            canvas.blitGui(
-                    WikiConstants.TEX_WIDGETS,
-                    curX,
-                    slotY + 1,
-                    WikiTheme.ICON_FLUID_DROP_U,
-                    WikiTheme.ROW1_V,
-                    16,
-                    16);
-            canvas.clippedText(
-                    recipe.fluidInput(), curX + 16, slotY + 5, 56, WikiTheme.LINK_COLOR, false);
-            curX += Math.min(72, 20 + canvas.fontWidth(recipe.fluidInput()));
+        if (layout.fluids().isEmpty()) return;
+        int lineY = y + layout.itemHeight() + (parts.isEmpty() ? 0 : 3);
+        int widest = layout.fluids().stream().mapToInt(canvas::fontWidth).max().orElse(0);
+        int left = x + Math.max(0, (layout.width() - MachineRecipeLayout.LABEL_INSET - widest) / 2);
+        canvas.blitGui(WikiConstants.TEX_WIDGETS, left, lineY, WikiTheme.ICON_FLUID_DROP_U,
+                WikiTheme.ROW1_V, 16, 16);
+        if (layout.fluids().size() == 1) lineY += Math.max(0, (16 - canvas.lineHeight()) / 2);
+        for (String line : layout.fluids()) {
+            canvas.text(line, left + MachineRecipeLayout.LABEL_INSET, lineY, WikiTheme.LINK_COLOR, false);
+            lineY += canvas.lineHeight() + 2;
         }
+    }
 
-        // Animated progress icon
-        curX += 6;
-        renderAnimatedProgress(
-                canvas, host, curX, slotY + 1, recipe.progressStyle().id());
-        curX += WikiTheme.PROG_W + 8;
-
-        // Outputs
-        for (int i = 0; i < recipe.outputs().size() && i < 4; i++) {
-            WikiItemStack wis = recipe.outputs().get(i);
-            ItemStack st =
-                    platform != null
-                            ? platform.resolveItem(wis.item(), wis.count())
-                            : ItemStack.EMPTY;
-            boolean large = (i == 0 && recipe.outputs().size() == 1);
-            renderInteractiveSlot(
-                    canvas, host, st, curX, large ? slotY - 4 : slotY, large, wis.target());
-            curX += large ? 28 : 20;
-        }
-        if (!recipe.fluidOutput().isEmpty()) {
-            canvas.blitGui(
-                    WikiConstants.TEX_WIDGETS,
-                    curX,
-                    slotY + 1,
-                    WikiTheme.ICON_FLUID_DROP_U,
-                    WikiTheme.ROW1_V,
-                    16,
-                    16);
-            canvas.clippedText(
-                    recipe.fluidOutput(), curX + 16, slotY + 5, 56, WikiTheme.LINK_COLOR, false);
-        }
-
-        int footY = y + 38;
+    private static void renderMachineRecipeInner(
+            WikiCanvas canvas, Host host, WikiMachineRecipe recipe, MachineCard card, int x, int y) {
+        int midY = y + 6 + card.flowHeight() / 2;
+        int arrowX = x + card.inputs().width() + 6;
+        renderMaterials(canvas, host, card.inputs(), recipe.inputs(), false, x,
+                midY - card.inputs().height() / 2);
+        renderAnimatedProgress(canvas, host, arrowX, midY - WikiTheme.PROG_H / 2,
+                recipe.progressStyle().id());
+        renderMaterials(canvas, host, card.outputs(), recipe.outputs(), true,
+                arrowX + WikiTheme.PROG_W + 6, midY - card.outputs().height() / 2);
+        int footY = y + card.flowHeight() + 12;
         int offset = 0;
         if (recipe.energyPerTickLong() > 0 || recipe.totalEnergy() > 0) {
             canvas.blitGui(WikiConstants.TEX_WIDGETS, x, footY - 3,
                     WikiTheme.ICON_ENERGY_BOLT_U, WikiTheme.ROW1_V, 16, 16);
             offset = 18;
         }
-        for (String line : footer) {
+        for (String line : card.footer()) {
             canvas.text(line, x + offset, footY, WikiTheme.CONTENT_HEADING, false);
             footY += canvas.lineHeight() + 2;
         }
-    }
-
-    private static int footerHeight(WikiCanvas canvas, List<String> lines) {
-        return 52 + lines.size() * (canvas.lineHeight() + 2);
     }
 
     private static List<String> recipeFooter(WikiCanvas canvas, WikiMachineRecipe recipe, int width) {
@@ -1010,6 +1022,12 @@ public final class WikiBlockRenderer {
             int y,
             boolean large,
             String explicitTarget) {
+        renderInteractiveSlot(canvas, host, stack, x, y, large, explicitTarget, "");
+    }
+
+    private static void renderInteractiveSlot(
+            WikiCanvas canvas, Host host, ItemStack stack, int x, int y, boolean large,
+            String explicitTarget, String label) {
         int size = large ? 26 : 18;
         boolean hovered =
                 host.isMouseInContentViewport()
@@ -1032,6 +1050,9 @@ public final class WikiBlockRenderer {
                     x, y, size, size, () -> host.navigateToItem(itemId, explicitTarget));
             if (hovered) {
                 List<Component> extra = new ArrayList<>();
+                if (!label.isBlank() && !label.equals(stack.getHoverName().getString())) {
+                    extra.add(Component.literal(label).withStyle(ChatFormatting.GRAY));
+                }
                 boolean hasBinding =
                         (explicitTarget != null && !explicitTarget.isEmpty())
                                 || WikiClientRuntime.get().anchorForItem(itemId) != null;
