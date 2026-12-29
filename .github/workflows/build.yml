@@ -102,12 +102,16 @@ jobs:
           jar="${jars[0]}"
           echo "Verifying $jar"
           python3 - "$jar" "${{ matrix.meta_file }}" "${{ matrix.pack_format }}" <<'PY'
-          import json, sys, zipfile
+          import json, re, sys, zipfile
           jar_path, meta_file, expected_pack_format = sys.argv[1], sys.argv[2], sys.argv[3]
           with zipfile.ZipFile(jar_path) as zf:
               names = set(zf.namelist())
               for required in [meta_file, "pack.mcmeta", "LICENSE", "COPYING", "LICENSE-ASSETS", "NOTICE.md"]:
                   assert required in names, f"Missing {required} in {jar_path}"
+              meta = zf.read(meta_file).decode("utf-8")
+              icon_key = "iconFile" if "wikiera-neoforge-26.2-" in jar_path else "logoFile"
+              icons = re.findall(r'(?m)^\s*(iconFile|logoFile)\s*=\s*"([^"]*)"', meta)
+              assert icons == [(icon_key, "logo.png")] and "logo.png" in names, (jar_path, icons)
               assert any(n.startswith("assets/wikiera/era_wiki/") for n in names), "Missing era_wiki assets"
               assert any(n.startswith("com/wikiera/core/") for n in names), "Missing common core classes"
               if expected_pack_format:
